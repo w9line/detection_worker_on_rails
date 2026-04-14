@@ -40,6 +40,7 @@ import Icon from './components/Icon.vue'
 import ImageDetection from './components/ImageDetection.vue'
 import VideoDetection from './components/VideoDetection.vue'
 import LiveStream from './components/LiveStream.vue'
+import ViolationsHistory from './components/ViolationsHistory.vue'
 import ModelInfo from './components/ModelInfo.vue'
 
 const activeTab = ref('image')
@@ -48,6 +49,7 @@ const tabs = [
   { id: 'image', label: 'Изображения', icon: 'image' },
   { id: 'video', label: 'Видео', icon: 'video' },
   { id: 'livestream', label: 'Потоковая детекция', icon: 'stream' },
+  { id: 'violations', label: 'Нарушения', icon: 'alert-circle' },
   { id: 'model', label: 'О модели', icon: 'info' }
 ]
 
@@ -56,6 +58,7 @@ const currentComponent = computed(() => {
     image: ImageDetection,
     video: VideoDetection,
     livestream: LiveStream,
+    violations: ViolationsHistory,
     model: ModelInfo
   }
   return components[activeTab.value]

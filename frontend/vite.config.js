@@ -17,7 +17,9 @@ export default defineConfig({
         ws: true
       },
       '/health': 'http://localhost:8000',
-      '/classes': 'http://localhost:8000'
+      '/classes': 'http://localhost:8000',
+      '/api': 'http://localhost:8000',
+      '/violations_videos': 'http://localhost:8000'
     }
   }
 })

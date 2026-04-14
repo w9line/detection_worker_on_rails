@@ -96,6 +96,59 @@
       <circle cx="12" cy="13" r="2" fill="currentColor"/>
     </template>
 
+    <!-- Alert Circle -->
+    <template v-else-if="name === 'alert-circle'">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/>
+      <path d="M12 8V12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M12 16H12.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </template>
+
+    <!-- Users -->
+    <template v-else-if="name === 'users'">
+      <path d="M17 21H3C3 18 5 16 8 16C11 16 13 18 13 21Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="8" cy="11" r="4" stroke="currentColor" stroke-width="2"/>
+      <path d="M21 21H17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M18 8C18 10.2 19.8 12 22 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </template>
+
+    <!-- Trash -->
+    <template v-else-if="name === 'trash'">
+      <path d="M3 6H21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M19 6L18 20C18 21 17 22 16 22H8C7 22 6 21 5 20L4 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </template>
+
+    <!-- X (close) -->
+    <template v-else-if="name === 'x'">
+      <path d="M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M6 6L18 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </template>
+
+    <!-- Loader (spinner) -->
+    <template v-else-if="name === 'loader'">
+      <path d="M12 2V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M12 18V22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M4.93 4.93L7.76 7.76" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M16.24 16.24L19.07 19.07" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M2 12H6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M18 12H22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M4.93 19.07L7.76 16.24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M16.24 7.76L19.07 4.93" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </template>
+
+    <!-- Check Circle -->
+    <template v-else-if="name === 'check-circle'">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/>
+      <path d="M8 12L11 15L16 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </template>
+
+    <!-- Video Off -->
+    <template v-else-if="name === 'video-off'">
+      <rect x="2" y="4" width="15" height="16" rx="2" stroke="currentColor" stroke-width="2"/>
+      <path d="M17 8L22 4V20L17 16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M2 2L22 22" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </template>
+
     <!-- Default: show nothing -->
   </svg>
 </template>

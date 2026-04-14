@@ -2,7 +2,9 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import tempfile
+import threading
 import time
 
 import aiohttp
@@ -11,18 +13,21 @@ import numpy as np
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from ultralytics import YOLO
 
 from vk_bot import initialize_vk_notifier, send_violation_alert
+from database import init_db, save_incident, get_incidents, get_incident, delete_incident, get_incident_video_path, count_incidents, VIDEO_DIR
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Инициализация VK бота при запуске приложения"""
+    """Инициализация VK бота и БД при запуске приложения"""
     print("[Startup] Инициализация VK бота для уведомлений...")
     initialize_vk_notifier()
+    print("[Startup] Инициализация базы данных инцидентов...")
+    init_db()
     yield
     print("[Shutdown] Остановка VK бота...")
 
@@ -57,6 +62,9 @@ SMOOTHING_ALPHA = 0.3  # Коэффициент сглаживания (0-1, м�
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
 WEBHOOK_NO_VEST_FRAMES = 3  # Количество кадров без жилета перед вебхуком
 WEBHOOK_TIMEOUT = 10  # Таймаут вебхука в секундах
+
+# Публичный URL для ссылок на инциденты
+PUBLIC_URL = os.getenv("PUBLIC_URL", "http://localhost:8000")
 
 
 
@@ -174,7 +182,7 @@ class DetectionSmoother:
 async def send_no_vest_webhook(detections, image_base64, timestamp):
     """
     Отправка вебхука при необнаружении жилета.
-    
+
     Формат данных:
     {
         "timestamp": "2024-01-01T12:00:00",
@@ -211,6 +219,260 @@ async def send_no_vest_webhook(detections, image_base64, timestamp):
                     )
     except Exception as e:
         print(f"[WEBHOOK] Ошибка отправки вебхука: {e}")
+
+
+class ViolationMerger:
+    """
+    Класс для слияния нарушений в один инцидент.
+    Если нарушения происходят с одного видео в пределах MERGE_WINDOW секунд,
+    они объединяются в один отчёт.
+    """
+    
+    MERGE_WINDOW = 60  # секунд
+    
+    def __init__(self):
+        self.active_incident = None  # Текущий активный инцидент
+        self.last_violation_time = None  # Время последнего нарушения (time.time())
+        self._finalize_timer = None  # threading.Timer для финализации
+    
+    def add_violation(self, frames, timestamp, person_count, detections):
+        """
+        Добавить нарушение. Если активно окно мерджа — добавляем к существующему,
+        иначе начинаем новый инцидент.
+        """
+        current_time = time.time()
+        
+        # Проверяем нужно ли начать новый инцидент
+        if (self.active_incident is None or 
+            self.last_violation_time is None or
+            (current_time - self.last_violation_time) > self.MERGE_WINDOW):
+            # Начинаем новый инцидент
+            self._finalize_current()
+            self._start_new_incident(frames, timestamp, person_count, detections)
+        else:
+            # Добавляем к существующему инциденту
+            self._merge_violation(frames, timestamp, person_count, detections)
+        
+        self.last_violation_time = current_time
+        
+        # Перезапускаем таймер финализации
+        self._restart_finalize_timer()
+    
+    def _start_new_incident(self, frames, timestamp, person_count, detections):
+        """Начать новый инцидент — сразу отправляем быстрое уведомление"""
+        self.active_incident = {
+            "frames": list(frames),
+            "timestamp": timestamp,
+            "first_timestamp": timestamp,
+            "last_timestamp": timestamp,
+            "max_person_count": person_count,
+            "total_person_count": person_count,
+            "violation_count": 1,
+            "detections": [detections],
+            "all_timestamps": [timestamp]
+        }
+        print(f"[INCIDENT] Начат новый инцидент: {timestamp}")
+        
+        # Мгновенное уведомление — без ссылки, просто факт нарушения
+        threading.Thread(
+            target=send_violation_alert,
+            kwargs={
+                "message": f"Нарушение: люди без защитных жилетов: {person_count}",
+                "image_base64": f"data:image/jpeg;base64,{encode_to_base64(frames[-1], 80)}",
+                "detections": detections,
+            },
+            daemon=True
+        ).start()
+    
+    def _merge_violation(self, frames, timestamp, person_count, detections):
+        """Добавить нарушение к существующему инциденту"""
+        if not self.active_incident:
+            return
+        
+        # Добавляем кадры (берём только новые — последние 30)
+        new_frames = frames[-30:] if len(frames) > 30 else frames
+        self.active_incident["frames"].extend(new_frames)
+        
+        # Обновляем метрики
+        self.active_incident["last_timestamp"] = timestamp
+        self.active_incident["violation_count"] += 1
+        self.active_incident["total_person_count"] += person_count
+        self.active_incident["max_person_count"] = max(
+            self.active_incident["max_person_count"], person_count
+        )
+        self.active_incident["detections"].append(detections)
+        self.active_incident["all_timestamps"].append(timestamp)
+        
+        print(f"[INCIDENT] Слияние нарушений #{self.active_incident['violation_count']}: "
+              f"{len(self.active_incident['frames'])} кадров всего")
+    
+    def _restart_finalize_timer(self):
+        """Перезапустить таймер финализации (threading.Timer)"""
+        # Отменяем предыдущий таймер
+        if self._finalize_timer:
+            self._finalize_timer.cancel()
+        
+        # Создаём новый таймер
+        self._finalize_timer = threading.Timer(
+            self.MERGE_WINDOW + 5,
+            self._finalize_current
+        )
+        self._finalize_timer.daemon = True
+        self._finalize_timer.start()
+    
+    def _finalize_current(self):
+        """Финализировать текущий инцидент — сохранить в БД"""
+        if not self.active_incident:
+            return
+        
+        frames = self.active_incident["frames"]
+        if not frames:
+            self.active_incident = None
+            return
+        
+        # Создаём timestamp для имени файла (первое нарушение)
+        timestamp = self.active_incident["timestamp"]
+        max_person = self.active_incident["max_person_count"]
+        violation_count = self.active_incident["violation_count"]
+        total_person = self.active_incident["total_person_count"]
+        
+        # Берём последнее обнаружение для БД
+        last_detections = self.active_incident["detections"][-1]
+        
+        # Сохраняем видео
+        video_path = self._save_merged_video(
+            frames, timestamp, violation_count, max_person
+        )
+        
+        if video_path:
+            # Сохраняем thumbnail (кадр из середины)
+            thumbnail_path = video_path.replace('.mp4', '_thumb.jpg')
+            mid_idx = len(frames) // 2
+            cv2.imwrite(thumbnail_path, frames[mid_idx], [cv2.IMWRITE_JPEG_QUALITY, 70])
+            
+            # Сохраняем в БД
+            incident_id = save_incident(
+                timestamp=timestamp,
+                violation_type="no_vest",
+                person_count=max_person,
+                video_path=video_path,
+                thumbnail_path=thumbnail_path,
+                detections=last_detections
+            )
+
+            incident_url = f"{PUBLIC_URL}/?tab=violations&incident={incident_id}"
+
+            print(f"[INCIDENT] Сохранён инцидент #{incident_id}: "
+                  f"{violation_count} нарушений, {total_person} чел. суммарно, "
+                  f"{len(frames)} кадров: {video_path}")
+            print(f"[INCIDENT] URL: {incident_url}")
+
+            # Досылаем ссылку на готовое видео
+            threading.Thread(
+                target=send_violation_alert,
+                kwargs={
+                    "message": f"Видео нарушения: {incident_url}",
+                    "detections": last_detections,
+                },
+                daemon=True
+            ).start()
+        
+        # Очищаем активный инцидент
+        self.active_incident = None
+    
+    def _save_merged_video(self, frames, timestamp, violation_count, max_person):
+        """Сохранить видео с объединёнными нарушениями"""
+        if not frames:
+            return None
+        
+        try:
+            # Ограничиваем длину видео (макс 120 кадров = 12 сек при 10 FPS)
+            max_frames = 120
+            if len(frames) > max_frames:
+                # Равномерно сэмплируем кадры
+                step = len(frames) / max_frames
+                frames = [frames[int(i * step)] for i in range(max_frames)]
+            
+            # Генерируем имя файла
+            clean_ts = timestamp.replace(':', '-').replace(' ', '_')
+            filename = f"violation_{clean_ts}_{violation_count}x.mp4"
+            video_path = os.path.join(VIDEO_DIR, filename)
+            
+            # Получаем размеры первого кадра
+            height, width = frames[0].shape[:2]
+            
+            # Временно сохраняем в raw AVI
+            temp_path = video_path.replace('.mp4', '_temp.avi')
+            fourcc = cv2.VideoWriter_fourcc(*'XVID')
+            fps = 10
+            out = cv2.VideoWriter(temp_path, fourcc, fps, (width, height))
+            
+            # Записываем все кадры
+            for frame in frames:
+                out.write(frame)
+            out.release()
+            
+            # Перекодируем в H.264 через ffmpeg (браузерный формат)
+            h264_path = video_path.replace('.mp4', '_h264.mp4')
+            result = subprocess.run(
+                [
+                    'ffmpeg', '-y',
+                    '-i', temp_path,
+                    '-c:v', 'libx264',
+                    '-preset', 'fast',
+                    '-crf', '23',
+                    '-pix_fmt', 'yuv420p',
+                    '-movflags', '+faststart',
+                    h264_path
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            # Удаляем временный файл
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            
+            if result.returncode == 0 and os.path.exists(h264_path):
+                # Переименовываем в финальное имя
+                if os.path.exists(video_path):
+                    os.remove(video_path)
+                os.rename(h264_path, video_path)
+                print(f"[FFMPEG] Перекодировано в H.264: {video_path}")
+                return video_path
+            else:
+                # Если ffmpeg не сработал, оставляем XVID
+                print(f"[FFMPEG] Ошибка перекодировки: {result.stderr}")
+                if os.path.exists(h264_path):
+                    os.remove(h264_path)
+                return None
+            
+        except FileNotFoundError:
+            print("[FFMPEG] ffmpeg не найден, сохраняю без перекодировки")
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            return None
+        except Exception as e:
+            print(f"[INCIDENT] Ошибка сохранения видео: {e}")
+            return None
+    
+    def finalize_all(self):
+        """Финализировать все активные инциденты (при shutdown)"""
+        if self._finalize_timer:
+            self._finalize_timer.cancel()
+        self._finalize_current()
+
+
+# Глобальный экземпляр мерджера
+violation_merger = ViolationMerger()
+
+
+def save_violation_video(frames, timestamp, person_count, detections):
+    """
+    Сохранение видео с нарушением (обёртка для ViolationMerger)
+    """
+    violation_merger.add_violation(frames, timestamp, person_count, detections)
 
 
 def decode_base64_image(image_base64):
@@ -428,6 +690,8 @@ async def detect_stream(websocket: WebSocket):
     smoother = DetectionSmoother(alpha=SMOOTHING_ALPHA, window=TEMPORAL_SMOOTHING)
     no_vest_frame_count = 0  # Счётчик кадров без жилета
     last_result = {"detections": [], "total_detections": 0, "image_annotated": ""}
+    violation_buffer = []  # Буфер кадров для сохранения видео
+    VIOLATION_MAX_FRAMES = 50  # Макс кадров в видео нарушения (~5 сек при 10 FPS)
 
     try:
         while True:
@@ -496,6 +760,11 @@ async def detect_stream(websocket: WebSocket):
             if not has_vest and person_count > 0:
                 no_vest_frame_count += 1
                 print(f"[DEBUG] Без жилета: {person_count} чел, кадр #{no_vest_frame_count}")
+                
+                # Добавляем кадр в буфер нарушения
+                violation_buffer.append(image.copy())
+                if len(violation_buffer) > VIOLATION_MAX_FRAMES:
+                    violation_buffer.pop(0)
 
                 # Если достаточно кадров без жилета — отправляем уведомления
                 if no_vest_frame_count >= WEBHOOK_NO_VEST_FRAMES:
@@ -516,17 +785,20 @@ async def detect_stream(websocket: WebSocket):
                             )
                         )
 
-                    # Отправляем уведомление через VK бота
-                    print(f"[DEBUG] Отправляю VK уведомление!")
-                    send_violation_alert(
-                        message=f"⚠️ Обнаружено нарушение!\nЛюди без защитных жилетов: {person_count}",
-                        image_base64=f"data:image/jpeg;base64,{img_base64}",
-                        detections=smoothed_detections,
+                    # Сохраняем видео с нарушением (мерджер сам отправит уведомление со ссылкой)
+                    save_violation_video(
+                        violation_buffer.copy(),
+                        timestamp,
+                        person_count,
+                        smoothed_detections
                     )
 
                     no_vest_frame_count = 0  # Сброс после отправки
+                    violation_buffer.clear()  # Очистка буфера
             else:
                 no_vest_frame_count = 0  # Сброс при обнаружении жилета
+                # Оставляем только последние 10 кадров для контекста
+                violation_buffer = violation_buffer[-10:] if violation_buffer else []
 
             # Визуализация + кодирование
             annotated_img = results[0].plot()
@@ -598,6 +870,8 @@ async def detect_video_stream(websocket: WebSocket, task_id: str):
         frame_count = 0
         smoother = DetectionSmoother(alpha=SMOOTHING_ALPHA, window=TEMPORAL_SMOOTHING)
         no_vest_frame_count = 0  # Счётчик кадров без жилета
+        violation_buffer = []  # Буфер кадров для сохранения видео
+        VIOLATION_MAX_FRAMES = 50  # Макс кадров в видео нарушения
         try:
             while True:
                 ret, frame = cap.read()
@@ -660,6 +934,11 @@ async def detect_video_stream(websocket: WebSocket, task_id: str):
                 if not has_vest and person_count > 0:
                     no_vest_frame_count += 1
                     print(f"[DEBUG] Без жилета: {person_count} чел, кадр #{no_vest_frame_count}")
+                    
+                    # Добавляем кадр в буфер нарушения
+                    violation_buffer.append(frame.copy())
+                    if len(violation_buffer) > VIOLATION_MAX_FRAMES:
+                        violation_buffer.pop(0)
 
                     # Если достаточно кадров без жилета — отправляем уведомления
                     if no_vest_frame_count >= WEBHOOK_NO_VEST_FRAMES:
@@ -680,17 +959,20 @@ async def detect_video_stream(websocket: WebSocket, task_id: str):
                                 )
                             )
 
-                        # Отправляем уведомление через VK бота
-                        print(f"[DEBUG] Отправляю VK уведомление!")
-                        send_violation_alert(
-                            message=f"⚠️ Обнаружено нарушение!\nЛюди без защитных жилетов: {person_count}",
-                            image_base64=f"data:image/jpeg;base64,{img_base64}",
-                            detections=smoothed_detections,
+                        # Сохраняем видео с нарушением (мерджер сам отправит уведомление со ссылкой)
+                        save_violation_video(
+                            violation_buffer.copy(),
+                            timestamp,
+                            person_count,
+                            smoothed_detections
                         )
 
                         no_vest_frame_count = 0  # Сброс после отправки
+                        violation_buffer.clear()  # Очистка буфера
                 else:
                     no_vest_frame_count = 0  # Сброс при обнаружении жилета
+                    # Оставляем только последние 10 кадров для контекста
+                    violation_buffer = violation_buffer[-10:] if violation_buffer else []
 
                 # Визуализация + кодирование
                 annotated_img = results[0].plot()
@@ -733,6 +1015,126 @@ async def detect_video_stream(websocket: WebSocket, task_id: str):
             await websocket.send_json({"error": str(e)})
         except:
             pass
+
+
+# ==================== API endpoints для инцидентов ====================
+
+
+@app.get("/api/incidents")
+async def api_get_incidents(limit: int = 50, offset: int = 0):
+    """
+    Получение списка инцидентов
+    
+    - limit: количество записей (по умолчанию 50)
+    - offset: смещение для пагинации
+    """
+    incidents = get_incidents(limit=limit, offset=offset)
+    total = count_incidents()
+    
+    return {
+        "incidents": incidents,
+        "total": total,
+        "limit": limit,
+        "offset": offset
+    }
+
+
+@app.get("/api/incidents/{incident_id}")
+async def api_get_incident(incident_id: int):
+    """
+    Получение информации об одном инциденте
+    """
+    incident = get_incident(incident_id)
+    
+    if not incident:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "Инцидент не найден"}
+        )
+    
+    return incident
+
+
+@app.get("/api/incidents/{incident_id}/video")
+async def api_get_incident_video(incident_id: int):
+    """
+    Получение видео инцидента
+    
+    Возвращает видеофайл для просмотра
+    """
+    video_path = get_incident_video_path(incident_id)
+    
+    if not video_path or not os.path.exists(video_path):
+        return JSONResponse(
+            status_code=404,
+            content={"error": "Видео не найдено"}
+        )
+    
+    return FileResponse(
+        video_path,
+        media_type="video/mp4",
+        filename=f"incident_{incident_id}.mp4"
+    )
+
+
+@app.get("/api/incidents/{incident_id}/thumbnail")
+async def api_get_incident_thumbnail(incident_id: int):
+    """
+    Получение thumbnail инцидента
+    
+    Возвращает изображение-превью инцидента
+    """
+    incident = get_incident(incident_id)
+    
+    if not incident:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "Инцидент не найден"}
+        )
+    
+    thumbnail_path = incident.get("thumbnail_path")
+    
+    if not thumbnail_path or not os.path.exists(thumbnail_path):
+        return JSONResponse(
+            status_code=404,
+            content={"error": "Thumbnail не найден"}
+        )
+    
+    return FileResponse(
+        thumbnail_path,
+        media_type="image/jpeg"
+    )
+
+
+@app.delete("/api/incidents/{incident_id}")
+async def api_delete_incident(incident_id: int):
+    """
+    Удаление инцидента
+    
+    Удаляет инцидент из БД и видео с диска
+    """
+    success = delete_incident(incident_id)
+    
+    if success:
+        return {"status": "ok", "message": "Инцидент удалён"}
+    else:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "Инцидент не найден"}
+        )
+
+
+@app.get("/api/incidents/stats")
+async def api_get_incidents_stats():
+    """
+    Получение статистики инцидентов
+    """
+    total = count_incidents()
+    
+    return {
+        "total_incidents": total,
+        "video_dir": VIDEO_DIR
+    }
 
 
 if __name__ == "__main__":

@@ -144,9 +144,9 @@ class VKNotifier:
                 1 for d in detections if d.get("class", "").lower() == "vest"
             )
             if no_vest_count > 0:
-                full_message += f"\n👥 Без жилетов: {no_vest_count}"
+                full_message += f"\nБез жилетов: {no_vest_count}"
             if vest_count > 0:
-                full_message += f"\n🦺 В жилетах: {vest_count}"
+                full_message += f"\nВ жилетах: {vest_count}"
         
         print(f"[VK Bot] Сообщение: {full_message[:100]}...")
 
@@ -235,9 +235,9 @@ class VKNotifier:
                 "Привет! Я бот для уведомлений о нарушениях техники безопасности.\n\n"
                 "Я буду отправлять вам уведомления, когда обнаружу людей без защитных жилетов.\n\n"
                 "Команды:\n"
-                "• подписписаться - получать уведомления\n"
-                "• отписаться - перестать получать уведомления\n"
-                "• помощь - справка по командам"
+                "- подписписаться - получать уведомления\n"
+                "- отписаться - перестать получать уведомления\n"
+                "- помощь - справка по командам"
             ),
             random_id=get_random_id(),
         )
@@ -257,10 +257,10 @@ class VKNotifier:
             peer_id=peer_id,
             message=(
                 "Доступные команды:\n"
-                "• привет/начать/start - начать работу\n"
-                "• подписписаться - получать уведомления о нарушениях\n"
-                "• отписаться/стоп/stop - перестать получать уведомления\n"
-                "• помощь/help - эта справка"
+                "- привет/начать/start - начать работу\n"
+                "- подписписаться - получать уведомления о нарушениях\n"
+                "- отписаться/стоп/stop - перестать получать уведомления\n"
+                "- помощь/help - эта справка"
             ),
             random_id=get_random_id(),
         )
@@ -270,7 +270,7 @@ class VKNotifier:
         self.add_subscriber(peer_id)
         self.vk.messages.send(
             peer_id=peer_id,
-            message="✅ Вы подписаны на уведомления о нарушениях техники безопасности!",
+            message="Вы подписаны на уведомления о нарушениях техники безопасности!",
             random_id=get_random_id(),
         )
 
@@ -301,11 +301,11 @@ def initialize_vk_notifier():
         return False
 
 
-def send_violation_alert(message, image_base64=None, detections=None):
+def send_violation_alert(message=None, image_base64=None, detections=None):
     """Отправка уведомления о нарушении"""
     print(f"[VK Bot] ===== send_violation_alert вызван =====")
     print(f"[VK Bot] vk_notifier: {'OK' if vk_notifier else 'None'}")
-    
+
     if vk_notifier:
         try:
             vk_notifier.send_notification(
@@ -314,7 +314,7 @@ def send_violation_alert(message, image_base64=None, detections=None):
                 detections=detections,
             )
         except Exception as e:
-            print(f"[VK Bot] ❌ Ошибка в send_violation_alert: {e}")
+            print(f"[VK Bot] Ошибка в send_violation_alert: {e}")
             traceback.print_exc()
     else:
-        print("[VK Bot] ❌ vk_notifier = None! Уведомление не отправлено!")
+        print("[VK Bot] vk_notifier = None! Уведомление не отправлено!")
