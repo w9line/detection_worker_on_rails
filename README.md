@@ -18,18 +18,29 @@ REST API для детекции людей в защитных жилетах �
 
 ## Быстрый старт
 
-### Запуск через Docker
+### 1. Сборка фронтенда (Vue 3)
+
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+```
+
+### 2. Запуск через Docker
 
 ```bash
 docker-compose up -d
 ```
 
-### Запуск без Docker
+### 3. Запуск без Docker
 
 ```bash
 pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
+
+Открой http://localhost:8000
 
 ## API Endpoints
 
@@ -173,6 +184,14 @@ detection_worker_on_rail/
 ├── best.pt              # Модель YOLO
 ├── main.py              # Основной код API
 ├── requirements.txt     # Python зависимости
+├── frontend/            # Vue 3 фронтенд
+│   ├── src/
+│   │   ├── components/  # Vue компоненты
+│   │   ├── App.vue      # Главный компонент
+│   │   └── main.js      # Точка входа
+│   ├── package.json
+│   └── vite.config.js
+├── static/              # Собранный фронтенд (билд)
 ├── Dockerfile          # Образ Docker
 ├── docker-compose.yml  # Конфигурация Docker Compose
 └── README.md           # Документация
