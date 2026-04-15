@@ -15,10 +15,12 @@
           @dragleave="isDragOver = false"
           @drop.prevent="handleDrop"
         >
-          <Icon name="upload" :size="48" class="upload-icon" />
+          <div class="upload-icon-wrapper">
+            <Icon name="upload" :size="32" class="upload-icon" />
+          </div>
           <div class="upload-text">Перетащите изображение сюда</div>
           <div class="upload-hint">или кликните для выбора файла</div>
-          <div class="upload-hint">JPEG, PNG до 10MB</div>
+          <div class="upload-specs">JPEG, PNG до 10MB</div>
           <input
             ref="fileInput"
             type="file"
@@ -29,8 +31,10 @@
         </div>
 
         <div v-if="selectedFile" class="file-info">
-          <div class="file-name">{{ selectedFile.name }}</div>
-          <div class="file-size">{{ formatFileSize(selectedFile.size) }}</div>
+          <div class="file-meta">
+            <div class="file-name">{{ selectedFile.name }}</div>
+            <div class="file-size">{{ formatFileSize(selectedFile.size) }}</div>
+          </div>
           <div class="file-actions">
             <button
               class="btn btn-primary"
@@ -40,57 +44,50 @@
               <Icon name="search" :size="16" /> Детектировать
             </button>
             <button class="btn" @click="clearSelection">
-              <Icon name="close" :size="16" /> Очистить
+              Очистить
             </button>
           </div>
         </div>
       </div>
 
       <!-- Results Section -->
-      <div v-if="resultImage || isProcessing" class="card">
-        <h3 class="card-title">Результат</h3>
+      <div v-if="resultImage || isProcessing" class="card result-card">
+        <h3 class="card-title">Результат анализа</h3>
 
         <div v-if="isProcessing" class="processing-indicator">
           <div class="spinner"></div>
-          <span>Обработка изображения...</span>
+          <span>Выполняется анализ...</span>
         </div>
 
-        <div v-if="resultImage" class="result-container">
-          <img :src="resultImage" alt="Результат детекции" class="result-image">
-        </div>
+        <div v-if="resultImage" class="result-display">
+          <div class="image-wrapper">
+            <img :src="resultImage" alt="Результат детекции" class="result-image">
+          </div>
 
-        <div v-if="detections.length > 0" class="detections-table">
-          <h4 class="detections-title">Обнаружено объектов: {{ detections.length }}</h4>
-          <table class="table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Класс</th>
-                <th>Уверенность</th>
-                <th>Координаты</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(det, index) in detections" :key="index">
-                <td>{{ index + 1 }}</td>
-                <td>
-                  <span class="badge badge-info">{{ det.class }}</span>
-                </td>
-                <td>
-                  <div class="confidence-bar">
-                    <div
-                      class="confidence-fill"
-                      :style="{ width: (det.confidence * 100) + '%' }"
-                    ></div>
-                    <span class="confidence-text">{{ (det.confidence * 100).toFixed(1) }}%</span>
-                  </div>
-                </td>
-                <td class="coords">
-                  [{{ det.bbox.x1 }}, {{ det.bbox.y1 }}, {{ det.bbox.x2 }}, {{ det.bbox.y2 }}]
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-if="detections.length > 0" class="detections-content">
+            <h4 class="detections-header">
+              Найдено объектов: <span class="count">{{ detections.length }}</span>
+            </h4>
+            
+            <div class="detections-list">
+              <div v-for="(det, index) in detections" :key="index" class="detection-item">
+                <div class="det-info">
+                  <span class="det-class">{{ det.class }}</span>
+                  <span class="det-conf">{{ (det.confidence * 100).toFixed(1) }}% точность</span>
+                </div>
+                <div class="confidence-track">
+                  <div
+                    class="confidence-bar"
+                    :style="{ width: (det.confidence * 100) + '%' }"
+                  ></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <div v-else-if="!isProcessing" class="no-detections">
+            Объекты не обнаружены.
+          </div>
         </div>
       </div>
     </div>
@@ -167,7 +164,6 @@ async function detectImage() {
 
     resultImage.value = `data:image/jpeg;base64,${result.image_base64}`
 
-    // Получаем также обычные детекции для таблицы
     const formData2 = new FormData()
     formData2.append('file', selectedFile.value)
 
@@ -191,102 +187,140 @@ async function detectImage() {
 
 <style scoped>
 .image-detection {
-  max-width: 1200px;
-  margin: 0 auto;
+  animation: fadeIn 0.4s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .page-title {
-  font-size: 1.5rem;
-  font-weight: 600;
-  margin-bottom: 24px;
+  font-size: 2.5rem;
+  margin-bottom: 40px;
+  text-align: center;
   color: var(--color-text-primary);
 }
 
 .grid {
-  display: grid;
-  gap: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.card {
+  max-width: 800px;
+  margin-left: auto;
+  margin-right: auto;
+  width: 100%;
 }
 
 .upload-area {
-  border: 2px dashed var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: 40px 20px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 60px 24px;
   text-align: center;
   cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--color-bg-primary);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  background: var(--color-bg-secondary);
 }
 
 .upload-area:hover {
   border-color: var(--color-accent);
-  background: var(--color-bg-active);
+  background: var(--color-bg-tertiary);
 }
 
 .upload-area.dragover {
   border-color: var(--color-accent);
   background: var(--color-bg-active);
-  transform: scale(1.01);
+  transform: scale(1.005);
+}
+
+.upload-icon-wrapper {
+  background: var(--color-bg-tertiary);
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 24px;
 }
 
 .upload-icon {
-  color: var(--color-accent);
-  margin-bottom: 12px;
+  color: var(--color-text-secondary);
 }
 
 .upload-text {
-  font-size: 1rem;
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 700;
   color: var(--color-text-primary);
   margin-bottom: 8px;
 }
 
 .upload-hint {
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-}
-
-.file-info {
-  margin-top: 16px;
-  padding: 16px;
-  background: var(--color-bg-primary);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-}
-
-.file-name {
-  font-weight: 600;
-  color: var(--color-text-primary);
-  margin-bottom: 4px;
-  word-break: break-all;
-}
-
-.file-size {
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   color: var(--color-text-secondary);
   margin-bottom: 12px;
 }
 
+.upload-specs {
+  font-size: 0.8125rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-tertiary);
+}
+
+.file-info {
+  margin-top: 24px;
+  padding: 24px;
+  background: var(--color-bg-tertiary);
+  border-radius: var(--radius-sm);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+
+.file-meta {
+  flex: 1;
+}
+
+.file-name {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin-bottom: 4px;
+}
+
+.file-size {
+  font-size: 0.8125rem;
+  color: var(--color-text-tertiary);
+}
+
 .file-actions {
   display: flex;
-  gap: 8px;
+  gap: 12px;
 }
 
 .processing-indicator {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 40px;
+  gap: 16px;
+  padding: 60px;
   color: var(--color-text-secondary);
 }
 
 .spinner {
-  border: 3px solid var(--color-bg-tertiary);
-  border-top: 3px solid var(--color-accent);
+  border: 2px solid var(--color-border);
+  border-top: 2px solid var(--color-text-primary);
   border-radius: 50%;
-  width: 24px;
-  height: 24px;
-  animation: spin 0.8s linear infinite;
+  width: 32px;
+  height: 32px;
+  animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes spin {
@@ -294,80 +328,102 @@ async function detectImage() {
   100% { transform: rotate(360deg); }
 }
 
-.result-container {
-  margin-bottom: 20px;
+.result-display {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.image-wrapper {
+  background: var(--color-bg-tertiary);
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  line-height: 0;
 }
 
 .result-image {
   max-width: 100%;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
+  border-radius: 2px;
 }
 
-.detections-table {
-  margin-top: 20px;
+.detections-content {
+  border-top: 1px solid var(--color-border);
+  padding-top: 24px;
 }
 
-.detections-title {
+.detections-header {
   font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: 12px;
+  margin-bottom: 20px;
+  color: var(--color-text-secondary);
+}
+
+.detections-header .count {
+  font-family: var(--font-sans);
   color: var(--color-text-primary);
+  font-weight: 600;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
+.detections-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 20px;
 }
 
-.table th,
-.table td {
-  padding: 10px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.table th {
+.detection-item {
+  padding: 16px;
   background: var(--color-bg-tertiary);
-  font-weight: 600;
-  color: var(--color-text-primary);
+  border-radius: var(--radius-sm);
 }
 
-.table tbody tr:hover {
-  background: var(--color-bg-hover);
+.det-info {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.det-class {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  font-size: 0.9375rem;
+}
+
+.det-conf {
+  font-size: 0.8125rem;
+  color: var(--color-text-tertiary);
+}
+
+.confidence-track {
+  height: 4px;
+  background: var(--color-bg-active);
+  border-radius: 2px;
+  overflow: hidden;
 }
 
 .confidence-bar {
-  position: relative;
-  height: 24px;
-  background: var(--color-bg-primary);
-  border-radius: 4px;
-  overflow: hidden;
-  min-width: 120px;
-}
-
-.confidence-fill {
-  position: absolute;
   height: 100%;
-  background: linear-gradient(90deg, var(--color-success), #2ea043);
-  transition: width 0.3s ease;
+  background: var(--color-text-primary);
+  transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.confidence-text {
-  position: relative;
-  z-index: 1;
-  line-height: 24px;
-  padding: 0 8px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  mix-blend-mode: difference;
+.no-detections {
+  text-align: center;
+  padding: 40px;
+  color: var(--color-text-tertiary);
+  font-style: italic;
 }
 
-.coords {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  font-size: 0.75rem;
-  color: var(--color-text-secondary);
+@media (max-width: 640px) {
+  .file-info {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  
+  .file-actions {
+    width: 100%;
+  }
+  
+  .file-actions .btn {
+    flex: 1;
+  }
 }
 </style>

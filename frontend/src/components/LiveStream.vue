@@ -1,36 +1,39 @@
 <template>
   <div class="live-stream">
-    <h2 class="page-title">Потоковая детекция с камеры</h2>
+    <h2 class="page-title">Мониторинг в реальном времени</h2>
 
     <div class="grid">
       <!-- Controls -->
       <div class="card">
-        <h3 class="card-title">Управление</h3>
+        <h3 class="card-title">Параметры наблюдения</h3>
 
         <div class="controls">
-          <div class="control-group">
-            <label class="control-label">Источник видео</label>
-            <select v-model="videoSource" class="input" :disabled="isStreaming">
-              <option value="0">Основная камера (0)</option>
-              <option value="1">Вторичная камера (1)</option>
-            </select>
-          </div>
+          <div class="control-row">
+            <div class="control-group">
+              <label class="control-label">Источник видео</label>
+              <select v-model="videoSource" class="input" :disabled="isStreaming">
+                <option value="0">Основная камера (0)</option>
+                <option value="1">Вторичная камера (1)</option>
+              </select>
+            </div>
 
-          <div class="control-group">
-            <label class="control-label">Порог уверенности</label>
-            <input
-              v-model.number="confidenceThreshold"
-              type="range"
-              min="0.1"
-              max="0.9"
-              step="0.1"
-              class="range-input"
-              :disabled="isStreaming"
-            >
-            <div class="range-labels">
-              <span>0.1</span>
-              <span class="range-value">{{ confidenceThreshold.toFixed(1) }}</span>
-              <span>0.9</span>
+            <div class="control-group">
+              <label class="control-label">Порог уверенности: <span class="range-value">{{ confidenceThreshold.toFixed(1) }}</span></label>
+              <div class="range-container">
+                <input
+                  v-model.number="confidenceThreshold"
+                  type="range"
+                  min="0.1"
+                  max="0.9"
+                  step="0.1"
+                  class="range-input"
+                  :disabled="isStreaming"
+                >
+                <div class="range-labels">
+                  <span>0.1</span>
+                  <span>0.9</span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -43,38 +46,40 @@
             >
               <Icon v-if="isConnecting" name="loading" :size="16" />
               <Icon v-else name="play" :size="16" />
-              {{ isConnecting ? 'Подключение...' : 'Начать стрим' }}
+              {{ isConnecting ? 'Подключение...' : 'Запустить мониторинг' }}
             </button>
             <button
               v-else
               class="btn btn-danger"
               @click="stopStream"
             >
-              <Icon name="stop" :size="16" /> Остановить стрим
+              <Icon name="stop" :size="16" /> Остановить наблюдение
             </button>
           </div>
         </div>
       </div>
 
       <!-- Stream Viewer -->
-      <div class="card">
+      <div class="card viewer-card">
         <div class="card-header">
-          <h3 class="card-title">Поток</h3>
+          <h3 class="card-title">Прямой эфир</h3>
           <div class="stream-status">
             <span :class="['status-dot', isStreaming ? 'active' : 'inactive']"></span>
-            <span>{{ isStreaming ? 'Стрим активен' : 'Не активно' }}</span>
+            <span>{{ isStreaming ? 'Трансляция активна' : 'Ожидание запуска' }}</span>
           </div>
         </div>
 
         <div class="stream-container">
           <div v-if="!currentFrame && !isConnecting" class="stream-placeholder">
-            <Icon name="camera" :size="64" class="placeholder-icon" />
-            <div class="placeholder-text">Нажмите "Начать стрим" для запуска</div>
+            <div class="placeholder-icon-wrapper">
+              <Icon name="camera" :size="48" class="placeholder-icon" />
+            </div>
+            <p>Нажмите «Запустить мониторинг», чтобы начать сеанс наблюдения.</p>
           </div>
 
           <div v-if="isConnecting" class="loading-overlay">
             <div class="spinner"></div>
-            <span>Подключение к серверу...</span>
+            <span>Установка соединения...</span>
           </div>
 
           <img
@@ -87,28 +92,28 @@
       </div>
 
       <!-- Live Detections -->
-      <div v-if="detections.length > 0 || isStreaming" class="card">
+      <div v-if="detections.length > 0 || isStreaming" class="card detections-card">
         <h3 class="card-title">
-          Детекции в реальном времени
+          Активные детекции
           <span v-if="detections.length > 0" class="detection-count">{{ detections.length }}</span>
         </h3>
 
         <div v-if="detections.length === 0" class="no-detections">
-          Нет обнаруженных объектов
+          Нет объектов в поле зрения.
         </div>
 
-        <div v-else class="detections-grid">
+        <div v-else class="detections-stream">
           <div
             v-for="(det, index) in detections"
             :key="index"
-            class="detection-card"
+            class="detection-log-item"
           >
-            <div class="detection-header">
-              <span class="detection-class">{{ det.class }}</span>
-              <span class="detection-confidence">{{ (det.confidence * 100).toFixed(1) }}%</span>
+            <div class="log-header">
+              <span class="log-class">{{ det.class }}</span>
+              <span class="log-conf">{{ (det.confidence * 100).toFixed(1) }}% точность</span>
             </div>
-            <div class="detection-coords">
-              [{{ det.bbox.x1 }}, {{ det.bbox.y1 }}, {{ det.bbox.x2 }}, {{ det.bbox.y2 }}]
+            <div class="log-meta">
+              Объект обнаружен в секторе [{{ det.bbox.x1 }}, {{ det.bbox.y1 }}, {{ det.bbox.x2 }}, {{ det.bbox.y2 }}]
             </div>
           </div>
         </div>
@@ -142,53 +147,39 @@ async function startStream() {
     const wsUrl = `${protocol}//${window.location.host}/ws/detect/stream`
 
     ws = new WebSocket(wsUrl)
-    ws.binaryType = 'arraybuffer'  // Принимаем бинарные данные
+    ws.binaryType = 'arraybuffer'
 
     ws.onopen = () => {
       isConnecting.value = false
       isStreaming.value = true
-
-      // Захватываем камеру и начинаем стрим
       startCameraStream()
     }
 
     ws.onmessage = (event) => {
-      // Проверяем тип данных
       if (typeof event.data === 'string') {
-        // Текстовые сообщения (ошибки)
         try {
           const data = JSON.parse(event.data)
           if (data.error) {
             alert('Ошибка: ' + data.error)
             stopStream()
           }
-        } catch (e) {
-          // Игнорируем не-JSON сообщения
-        }
+        } catch (e) {}
         return
       }
 
-      // Бинарные данные: [4 bytes: header length] [JSON header] [JPEG bytes]
       const buffer = event.data
       const headerLength = new DataView(buffer).getUint32(0)
-      
-      // Парсим JSON header
       const headerBytes = new Uint8Array(buffer, 4, headerLength)
       const header = JSON.parse(new TextDecoder().decode(headerBytes))
-      
-      // Извлекаем JPEG bytes
       const jpegBytes = new Uint8Array(buffer, 4 + headerLength)
       
-      // Освобождаем предыдущий blob URL
       if (currentFrame.value && currentFrame.value.startsWith('blob:')) {
         URL.revokeObjectURL(currentFrame.value)
       }
       
-      // Конвертируем JPEG в blob URL
       const blob = new Blob([jpegBytes], { type: 'image/jpeg' })
       const url = URL.createObjectURL(blob)
       
-      // Обновляем кадр
       currentFrame.value = url
       detections.value = header.detections || []
     }
@@ -242,7 +233,6 @@ async function startCameraStream() {
       canvas.height = videoElement.videoHeight
       ctx.drawImage(videoElement, 0, 0)
 
-      // Отправляем как бинарные JPEG bytes (без base64!)
       canvas.toBlob((blob) => {
         if (!blob || !ws || ws.readyState !== WebSocket.OPEN) return
         
@@ -251,7 +241,6 @@ async function startCameraStream() {
         })
       }, 'image/jpeg', 0.8)
 
-      // Планируем следующий кадр
       requestAnimationFrame(sendFrame)
     }
 
@@ -282,7 +271,6 @@ function stopStream() {
     videoElement = null
   }
 
-  // Освобождаем URL для последнего кадра
   if (currentFrame.value && currentFrame.value.startsWith('blob:')) {
     URL.revokeObjectURL(currentFrame.value)
   }
@@ -298,106 +286,163 @@ onUnmounted(() => {
 
 <style scoped>
 .live-stream {
-  max-width: 1200px;
-  margin: 0 auto;
+  animation: fadeIn 0.4s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .page-title {
-  font-size: 1.5rem;
-  font-weight: 600;
-  margin-bottom: 24px;
+  font-size: 2.5rem;
+  margin-bottom: 40px;
+  text-align: center;
   color: var(--color-text-primary);
 }
 
 .grid {
-  display: grid;
-  gap: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.card {
+  max-width: 900px;
+  margin-left: auto;
+  margin-right: auto;
+  width: 100%;
 }
 
 .controls {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 32px;
+}
+
+.control-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 40px;
 }
 
 .control-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
 }
 
 .control-label {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--color-text-tertiary);
+}
+
+.input {
+  width: 100%;
+  padding: 14px 20px;
+  background: rgba(255, 255, 255, 0.4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 16px center;
+  padding-right: 48px;
+}
+
+.input:hover {
+  background-color: rgba(255, 255, 255, 0.6);
+  border-color: var(--color-accent);
+}
+
+.range-container {
+  padding: 12px 0;
 }
 
 .range-input {
   width: 100%;
   height: 6px;
-  border-radius: 3px;
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-active);
+  border-radius: var(--radius-full);
   outline: none;
   -webkit-appearance: none;
+  cursor: pointer;
 }
 
 .range-input::-webkit-slider-thumb {
   -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  background: white;
   border-radius: 50%;
-  background: var(--color-accent);
   cursor: pointer;
-  border: 2px solid var(--color-bg-secondary);
+  border: none;
+  box-shadow: 
+    0 4px 10px rgba(0, 0, 0, 0.1),
+    0 0 0 4px rgba(217, 119, 87, 0.1);
+  transition: all 0.2s ease;
 }
 
-.range-input::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  cursor: pointer;
-  border: 2px solid var(--color-bg-secondary);
+.range-input::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 
+    0 6px 14px rgba(0, 0, 0, 0.15),
+    0 0 0 6px rgba(217, 119, 87, 0.2);
 }
 
 .range-labels {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  margin-top: 12px;
   font-size: 0.75rem;
+  font-weight: 500;
   color: var(--color-text-tertiary);
 }
 
 .range-value {
-  font-weight: 600;
+  font-family: var(--font-sans);
   color: var(--color-accent);
-  font-size: 0.875rem;
+  font-weight: 700;
+  margin-left: 8px;
 }
 
 .control-actions {
   display: flex;
-  gap: 8px;
+  justify-content: center;
+  padding-top: 32px;
+  border-top: 1px solid var(--color-border);
 }
 
 .card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  margin-bottom: 24px;
 }
 
 .stream-status {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   color: var(--color-text-secondary);
+  background: var(--color-bg-tertiary);
+  padding: 6px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--color-border);
 }
 
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--color-text-tertiary);
 }
@@ -409,36 +454,42 @@ onUnmounted(() => {
 
 .stream-container {
   position: relative;
-  background: var(--color-bg-primary);
-  border-radius: var(--radius-md);
+  background: var(--color-bg-tertiary);
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  min-height: 400px;
+  min-height: 480px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--color-border);
+  padding: 8px;
 }
 
 .stream-frame {
   max-width: 100%;
   max-height: 70vh;
   display: block;
+  border-radius: 2px;
 }
 
 .stream-placeholder {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 24px;
   color: var(--color-text-tertiary);
+  text-align: center;
+  max-width: 320px;
 }
 
-.placeholder-icon {
-  color: var(--color-text-tertiary);
-}
-
-.placeholder-text {
-  font-size: 1rem;
+.placeholder-icon-wrapper {
+  width: 80px;
+  height: 80px;
+  background: var(--color-bg-hover);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
 }
 
 .loading-overlay {
@@ -446,17 +497,17 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 16px;
   color: var(--color-text-secondary);
 }
 
 .spinner {
-  border: 3px solid var(--color-bg-tertiary);
-  border-top: 3px solid var(--color-accent);
+  border: 2px solid var(--color-border);
+  border-top: 2px solid var(--color-text-primary);
   border-radius: 50%;
   width: 32px;
   height: 32px;
-  animation: spin 0.8s linear infinite;
+  animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes spin {
@@ -466,58 +517,65 @@ onUnmounted(() => {
 
 .detection-count {
   display: inline-block;
-  margin-left: 8px;
-  padding: 2px 8px;
-  background: var(--color-accent);
-  color: white;
+  margin-left: 12px;
+  padding: 2px 10px;
+  background: var(--color-text-primary);
+  color: var(--color-bg-primary);
   border-radius: 12px;
+  font-family: var(--font-sans);
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .no-detections {
   text-align: center;
   color: var(--color-text-tertiary);
   padding: 40px 20px;
+  font-style: italic;
 }
 
-.detections-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
-  max-height: 300px;
+.detections-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: 400px;
   overflow-y: auto;
+  padding-right: 12px;
 }
 
-.detection-card {
-  background: var(--color-bg-primary);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 12px;
+.detection-log-item {
+  padding: 16px;
+  background: var(--color-bg-tertiary);
+  border-left: 3px solid var(--color-accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 
-.detection-header {
+.log-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
   margin-bottom: 8px;
 }
 
-.detection-class {
-  font-weight: 600;
-  color: var(--color-text-primary);
-  font-size: 0.875rem;
+.log-class {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  font-size: 1rem;
 }
 
-.detection-confidence {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-success);
+.log-conf {
+  font-size: 0.8125rem;
+  color: var(--color-text-tertiary);
 }
 
-.detection-coords {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+.log-meta {
+  font-family: var(--font-sans);
   font-size: 0.75rem;
   color: var(--color-text-tertiary);
+}
+
+@media (max-width: 640px) {
+  .control-row {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

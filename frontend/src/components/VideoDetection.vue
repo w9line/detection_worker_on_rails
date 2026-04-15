@@ -15,10 +15,12 @@
           @dragleave="isDragOver = false"
           @drop.prevent="handleDrop"
         >
-          <Icon name="video" :size="48" class="upload-icon" />
+          <div class="upload-icon-wrapper">
+            <Icon name="video" :size="32" class="upload-icon" />
+          </div>
           <div class="upload-text">Перетащите видео сюда</div>
           <div class="upload-hint">или кликните для выбора файла</div>
-          <div class="upload-hint">MP4, AVI, MOV</div>
+          <div class="upload-specs">MP4, AVI, MOV</div>
           <input
             ref="fileInput"
             type="file"
@@ -29,39 +31,41 @@
         </div>
 
         <div v-if="selectedFile" class="file-info">
-          <div class="file-name">{{ selectedFile.name }}</div>
-          <div class="file-size">{{ formatFileSize(selectedFile.size) }}</div>
+          <div class="file-meta">
+            <div class="file-name">{{ selectedFile.name }}</div>
+            <div class="file-size">{{ formatFileSize(selectedFile.size) }}</div>
+          </div>
           <div class="file-actions">
             <button
               class="btn btn-primary"
               :disabled="isUploading || isProcessing"
               @click="uploadVideo"
             >
-              <Icon name="rocket" :size="16" /> Загрузить и обработать
+              <Icon name="rocket" :size="16" /> Загрузить и начать анализ
             </button>
             <button class="btn" :disabled="isUploading || isProcessing" @click="clearSelection">
-              <Icon name="close" :size="16" /> Очистить
+              Очистить
             </button>
           </div>
         </div>
       </div>
 
       <!-- Video Player Section -->
-      <div v-if="taskId || isProcessing" class="card">
+      <div v-if="taskId || isProcessing" class="card monitoring-card">
         <div class="card-header">
-          <h3 class="card-title">Обработка видео</h3>
+          <h3 class="card-title">Статус обработки</h3>
           <span :class="['badge', statusBadge]">{{ statusText }}</span>
         </div>
 
         <div class="video-container">
           <div v-if="!currentFrame && !isProcessing" class="video-placeholder">
             <Icon name="video" :size="48" class="placeholder-icon" />
-            <span>Здесь появится обработанное видео</span>
+            <p>Здесь появится поток обработки</p>
           </div>
 
           <div v-if="isProcessing && !currentFrame" class="loading-overlay">
             <div class="spinner"></div>
-            <span>Подключение к серверу...</span>
+            <span>Подключение к потоку...</span>
           </div>
 
           <img
@@ -75,56 +79,47 @@
         <!-- Progress Bar -->
         <div v-if="isProcessing || currentFrameNum > 0" class="progress-section">
           <div class="progress-info">
-            <span>Кадр {{ currentFrameNum }} из {{ totalFrames }}</span>
-            <span>{{ progress.toFixed(1) }}%</span>
+            <span class="progress-label">Прогресс обработки</span>
+            <span class="progress-value">{{ progress.toFixed(1) }}%</span>
           </div>
-          <div class="progress-bar">
+          <div class="progress-track">
             <div
               class="progress-fill"
               :style="{ width: progress + '%' }"
             ></div>
           </div>
+          <div class="progress-detail">
+            Кадр {{ currentFrameNum }} из {{ totalFrames }}
+          </div>
         </div>
 
         <!-- Stats -->
         <div v-if="isProcessing || currentFrameNum > 0" class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-label">Кадр</div>
-            <div class="stat-value">{{ currentFrameNum }}</div>
-          </div>
-          <div class="stat-card">
+          <div class="stat-item">
             <div class="stat-label">Всего кадров</div>
             <div class="stat-value">{{ totalFrames }}</div>
           </div>
-          <div class="stat-card">
+          <div class="stat-item">
             <div class="stat-label">Детекций</div>
             <div class="stat-value">{{ totalDetections }}</div>
           </div>
-          <div class="stat-card">
-            <div class="stat-label">FPS видео</div>
-            <div class="stat-value">{{ fps }}</div>
+          <div class="stat-item">
+            <div class="stat-label">Скорость</div>
+            <div class="stat-value">{{ fps }} FPS</div>
           </div>
         </div>
 
         <!-- Current Detections -->
-        <div v-if="currentDetections.length > 0" class="detections-list">
-          <h4 class="detections-title">Текущие детекции: {{ currentDetections.length }}</h4>
-          <div class="detection-items">
+        <div v-if="currentDetections.length > 0" class="detections-pane">
+          <h4 class="pane-title">Текущие находки: {{ currentDetections.length }}</h4>
+          <div class="detection-chips">
             <div
               v-for="(det, index) in currentDetections"
               :key="index"
-              class="detection-item"
+              class="detection-chip"
             >
-              <span class="detection-class">
-                <span class="badge badge-info">{{ det.class }}</span>
-              </span>
-              <div class="confidence-bar">
-                <div
-                  class="confidence-fill"
-                  :style="{ width: (det.confidence * 100) + '%' }"
-                ></div>
-                <span class="confidence-text">{{ (det.confidence * 100).toFixed(1) }}%</span>
-              </div>
+              <span class="chip-class">{{ det.class }}</span>
+              <span class="chip-conf">{{ (det.confidence * 100).toFixed(0) }}%</span>
             </div>
           </div>
         </div>
@@ -166,7 +161,7 @@ const statusBadge = computed(() => {
 })
 
 const statusText = computed(() => {
-  if (status.value === 'processing') return 'Обработка'
+  if (status.value === 'processing') return 'В процессе'
   if (status.value === 'completed') return 'Завершено'
   if (status.value === 'error') return 'Ошибка'
   return 'Ожидание'
@@ -244,7 +239,6 @@ async function uploadVideo() {
     videoPath.value = result.video_path
     isUploading.value = false
 
-    // Подключаемся к WebSocket для стриминга
     await connectToVideoStream(result.task_id, result.video_path)
 
   } catch (error) {
@@ -319,120 +313,157 @@ function connectToVideoStream(taskIdValue, videoPathValue) {
 
 <style scoped>
 .video-detection {
-  max-width: 1200px;
-  margin: 0 auto;
+  animation: fadeIn 0.4s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .page-title {
-  font-size: 1.5rem;
-  font-weight: 600;
-  margin-bottom: 24px;
+  font-size: 2.5rem;
+  margin-bottom: 40px;
+  text-align: center;
   color: var(--color-text-primary);
 }
 
 .grid {
-  display: grid;
-  gap: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.card {
+  max-width: 900px;
+  margin-left: auto;
+  margin-right: auto;
+  width: 100%;
 }
 
 .upload-area {
-  border: 2px dashed var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: 40px 20px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 60px 24px;
   text-align: center;
   cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--color-bg-primary);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  background: var(--color-bg-secondary);
 }
 
 .upload-area:hover {
   border-color: var(--color-accent);
-  background: var(--color-bg-active);
+  background: var(--color-bg-tertiary);
 }
 
 .upload-area.dragover {
   border-color: var(--color-accent);
   background: var(--color-bg-active);
-  transform: scale(1.01);
+  transform: scale(1.005);
+}
+
+.upload-icon-wrapper {
+  background: var(--color-bg-tertiary);
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 24px;
 }
 
 .upload-icon {
-  color: var(--color-accent);
-  margin-bottom: 12px;
-}
-
-.placeholder-icon {
-  color: var(--color-text-tertiary);
-  margin-bottom: 12px;
+  color: var(--color-text-secondary);
 }
 
 .upload-text {
-  font-size: 1rem;
-  font-weight: 500;
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 700;
   color: var(--color-text-primary);
   margin-bottom: 8px;
 }
 
 .upload-hint {
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-}
-
-.file-info {
-  margin-top: 16px;
-  padding: 16px;
-  background: var(--color-bg-primary);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-}
-
-.file-name {
-  font-weight: 600;
-  color: var(--color-text-primary);
-  margin-bottom: 4px;
-  word-break: break-all;
-}
-
-.file-size {
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   color: var(--color-text-secondary);
   margin-bottom: 12px;
 }
 
+.upload-specs {
+  font-size: 0.8125rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-tertiary);
+}
+
+.file-info {
+  margin-top: 24px;
+  padding: 24px;
+  background: var(--color-bg-tertiary);
+  border-radius: var(--radius-sm);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+
+.file-meta {
+  flex: 1;
+}
+
+.file-name {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin-bottom: 4px;
+}
+
+.file-size {
+  font-size: 0.8125rem;
+  color: var(--color-text-tertiary);
+}
+
 .file-actions {
   display: flex;
-  gap: 8px;
+  gap: 12px;
 }
 
 .card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  margin-bottom: 24px;
 }
 
 .video-container {
   position: relative;
-  background: var(--color-bg-primary);
-  border-radius: var(--radius-md);
+  background: var(--color-bg-tertiary);
+  border-radius: var(--radius-sm);
   overflow: hidden;
   min-height: 400px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--color-border);
+  padding: 8px;
 }
 
 .video-frame {
   max-width: 100%;
   max-height: 70vh;
   display: block;
+  border-radius: 2px;
 }
 
 .video-placeholder {
   color: var(--color-text-tertiary);
-  font-size: 1.1rem;
   text-align: center;
+}
+
+.placeholder-icon {
+  margin-bottom: 16px;
+  opacity: 0.5;
 }
 
 .loading-overlay {
@@ -440,17 +471,17 @@ function connectToVideoStream(taskIdValue, videoPathValue) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 16px;
   color: var(--color-text-secondary);
 }
 
 .spinner {
-  border: 3px solid var(--color-bg-tertiary);
-  border-top: 3px solid var(--color-accent);
+  border: 2px solid var(--color-border);
+  border-top: 2px solid var(--color-text-primary);
   border-radius: 50%;
   width: 32px;
   height: 32px;
-  animation: spin 0.8s linear infinite;
+  animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes spin {
@@ -459,110 +490,134 @@ function connectToVideoStream(taskIdValue, videoPathValue) {
 }
 
 .progress-section {
-  margin-top: 20px;
+  margin-top: 32px;
+  padding: 24px;
+  background: var(--color-bg-tertiary);
+  border-radius: var(--radius-sm);
 }
 
 .progress-info {
   display: flex;
   justify-content: space-between;
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-  margin-bottom: 8px;
+  margin-bottom: 12px;
 }
 
-.progress-bar {
+.progress-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.progress-value {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.progress-track {
   width: 100%;
-  height: 8px;
-  background: var(--color-bg-primary);
-  border-radius: 4px;
+  height: 4px;
+  background: var(--color-bg-active);
+  border-radius: 2px;
   overflow: hidden;
+  margin-bottom: 12px;
 }
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--color-accent), var(--color-accent-hover));
-  transition: width 0.3s ease;
+  background: var(--color-text-primary);
+  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.progress-detail {
+  font-size: 0.8125rem;
+  color: var(--color-text-tertiary);
+  text-align: right;
 }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 12px;
-  margin-top: 20px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  margin-top: 24px;
 }
 
-.stat-card {
-  background: var(--color-bg-primary);
-  padding: 12px;
-  border-radius: var(--radius-md);
+.stat-item {
   text-align: center;
+  padding: 16px;
   border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
 }
 
 .stat-label {
   font-size: 0.75rem;
-  color: var(--color-text-secondary);
-  margin-bottom: 4px;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 8px;
 }
 
 .stat-value {
-  font-size: 1.25rem;
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
-.detections-list {
-  margin-top: 20px;
-}
-
-.detections-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  margin-bottom: 12px;
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+  font-weight: 700;
   color: var(--color-text-primary);
 }
 
-.detection-items {
-  max-height: 200px;
-  overflow-y: auto;
+.detections-pane {
+  margin-top: 32px;
+  padding-top: 32px;
+  border-top: 1px solid var(--color-border);
 }
 
-.detection-item {
-  padding: 10px;
-  background: var(--color-bg-primary);
-  border-radius: var(--radius-sm);
-  margin-bottom: 8px;
+.pane-title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  margin-bottom: 16px;
+  color: var(--color-text-secondary);
+}
+
+.detection-chips {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.detection-chip {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  border: 1px solid var(--color-border);
-}
-
-.confidence-bar {
-  position: relative;
-  height: 24px;
-  background: var(--color-bg-tertiary);
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--color-bg-active);
   border-radius: 4px;
-  overflow: hidden;
-  min-width: 120px;
+  font-size: 0.8125rem;
 }
 
-.confidence-fill {
-  position: absolute;
-  height: 100%;
-  background: linear-gradient(90deg, var(--color-success), #2ea043);
-  transition: width 0.3s ease;
-}
-
-.confidence-text {
-  position: relative;
-  z-index: 1;
-  line-height: 24px;
-  padding: 0 8px;
-  font-size: 0.75rem;
+.chip-class {
   font-weight: 600;
   color: var(--color-text-primary);
-  mix-blend-mode: difference;
+}
+
+.chip-conf {
+  color: var(--color-text-tertiary);
+}
+
+@media (max-width: 640px) {
+  .file-info {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  
+  .file-actions {
+    width: 100%;
+  }
+  
+  .file-actions .btn {
+    flex: 1;
+  }
+  
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

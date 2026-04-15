@@ -11,15 +11,15 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/detect': 'http://localhost:8000',
+      '/detect': 'http://wersp.ru',
       '/ws': {
-        target: 'ws://localhost:8000',
+        target: 'ws://wersp.ru',
         ws: true
       },
-      '/health': 'http://localhost:8000',
-      '/classes': 'http://localhost:8000',
-      '/api': 'http://localhost:8000',
-      '/violations_videos': 'http://localhost:8000'
+      '/health': 'http://wersp.ru',
+      '/classes': 'http://wersp.ru',
+      '/api': 'http://wersp.ru',
+      '/violations_videos': 'http://wersp.ru'
     }
   }
 })
