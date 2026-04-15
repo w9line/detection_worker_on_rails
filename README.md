@@ -243,3 +243,4 @@ detection_worker_on_rail/
 ├── docker-compose.yml  # Конфигурация Docker Compose
 └── README.md           # Документация
 ```
+# blabla
