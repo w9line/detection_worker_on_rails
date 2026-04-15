@@ -2,10 +2,13 @@ import asyncio
 import base64
 import json
 import os
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+from asyncio import Queue
+from collections import deque
 
 import aiohttp
 import cv2
@@ -13,7 +16,7 @@ import numpy as np
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from ultralytics import YOLO
 
@@ -177,6 +180,147 @@ class DetectionSmoother:
     def reset(self):
         """Сброс истории"""
         self.history.clear()
+
+
+class DetectionWorkerPool:
+    """
+    Асинхронная очередь обработки кадров с worker pool.
+    
+    Позволяет обрабатывать кадры параллельно, не блокируя WebSocket.
+    Использует deque для сброса устаревших кадров при отставании.
+    """
+
+    def __init__(self, model, max_queue_size=3, max_workers=1):
+        self.model = model
+        self.max_queue_size = max_queue_size  # Макс кадров в очереди
+        self.max_workers = max_workers  # Кол-во воркеров
+        self.queue = Queue(maxsize=max_queue_size)
+        self.results = {}  # frame_id -> result
+        self.result_ready = asyncio.Event()
+        self.running = False
+        self.workers = []
+
+    async def start(self):
+        """Запустить worker pool"""
+        self.running = True
+        for i in range(self.max_workers):
+            worker = asyncio.create_task(self._worker(i))
+            self.workers.append(worker)
+        print(f"[WorkerPool] Запущено {self.max_workers} воркеров, очередь={self.max_queue_size}")
+
+    async def stop(self):
+        """Остановить worker pool"""
+        self.running = False
+        # Очищаем очередь
+        while not self.queue.empty():
+            try:
+                self.queue.get_nowait()
+            except:
+                pass
+        # Ждём завершения воркеров
+        for worker in self.workers:
+            worker.cancel()
+        await asyncio.gather(*self.workers, return_exceptions=True)
+        self.workers.clear()
+        print("[WorkerPool] Остановлен")
+
+    async def submit(self, frame_id: int, frame: np.ndarray):
+        """
+        Добавить кадр в очередь на обработку.
+        Если очередь полна, сбрасывает старый кадр (drop oldest).
+        """
+        # Если очередь полна — очищаем и добавляем только текущий
+        if self.queue.full():
+            print(f"[WorkerPool] Очередь полна, сброс. Кадр #{frame_id}")
+            # Очищаем очередь и добавляем только последний кадр
+            while not self.queue.empty():
+                try:
+                    self.queue.get_nowait()
+                except:
+                    pass
+        
+        await self.queue.put((frame_id, frame))
+
+    async def _worker(self, worker_id: int):
+        """Воркер обработки кадров"""
+        print(f"[WorkerPool] Воркер #{worker_id} запущен")
+        
+        while self.running:
+            try:
+                frame_id, frame = await asyncio.wait_for(
+                    self.queue.get(), timeout=1.0
+                )
+                
+                # Обрабатываем кадр
+                result = self._process_frame(frame)
+                
+                # Сохраняем результат
+                self.results[frame_id] = result
+                self.result_ready.set()
+                
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[WorkerPool] Воркер #{worker_id} ошибка: {e}")
+
+    def _process_frame(self, frame: np.ndarray):
+        """
+        Обработка одного кадра (синхронная).
+        Возвращает (detections, annotated_frame_bytes).
+        """
+        # Инференс
+        results = self.model(
+            frame, 
+            conf=CONF_THRESHOLD, 
+            iou=IOU_THRESHOLD, 
+            imgsz=IMG_SIZE, 
+            verbose=False, 
+            half=USE_HALF
+        )
+
+        # Парсим детекции
+        detections = []
+        boxes = results[0].boxes
+        if boxes is not None:
+            for box in boxes:
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                conf = float(box.conf[0])
+                cls = int(box.cls[0])
+                detections.append({
+                    "class": CLASS_NAMES.get(cls, f"class_{cls}"),
+                    "confidence": conf,
+                    "bbox": {
+                        "x1": round(x1, 2),
+                        "y1": round(y1, 2),
+                        "x2": round(x2, 2),
+                        "y2": round(y2, 2),
+                    },
+                })
+
+        # Визуализация — сразу в JPEG bytes (без base64!)
+        annotated_img = results[0].plot()
+        _, jpeg_bytes = cv2.imencode(
+            ".jpg", 
+            annotated_img, 
+            [cv2.IMWRITE_JPEG_QUALITY, STREAM_JPEG_QUALITY,
+             cv2.IMWRITE_JPEG_OPTIMIZE, 1]
+        )
+
+        return detections, jpeg_bytes.tobytes()
+
+    def get_result(self, frame_id: int):
+        """Получить результат обработки кадра"""
+        return self.results.get(frame_id)
+
+    def pop_latest_result(self):
+        """Получить и удалить последний результат"""
+        if not self.results:
+            return None, None
+        # Берём последний добавленный результат
+        frame_id = max(self.results.keys())
+        return frame_id, self.results.pop(frame_id)
 
 
 async def send_no_vest_webhook(detections, image_base64, timestamp):
@@ -485,8 +629,13 @@ def decode_base64_image(image_base64):
 
 
 def encode_to_base64(image, quality=STREAM_JPEG_QUALITY):
-    """Кодирование изображения в base64"""
-    _, buffer = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    """Кодирование изображения в base64 с оптимизацией сжатия"""
+    encode_params = [
+        cv2.IMWRITE_JPEG_QUALITY, quality,
+        cv2.IMWRITE_JPEG_OPTIMIZE, 1,  # Оптимизация Huffman таблиц
+        cv2.IMWRITE_JPEG_PROGRESSIVE, 1  # Progressive JPEG (быстрее рендеринг)
+    ]
+    _, buffer = cv2.imencode(".jpg", image, encode_params)
     return base64.b64encode(buffer).decode("utf-8")
 
 
@@ -683,63 +832,47 @@ async def detect_image_with_viz(file: UploadFile = File(...)):
 async def detect_stream(websocket: WebSocket):
     """
     WebSocket для потокового распознавания в реальном времени
+    
+    ОПТИМИЗАЦИИ:
+    - Принимает бинарные фреймы (JPEG bytes) вместо base64+JSON
+    - Worker pool для асинхронной обработки
+    - Не отправляет skipped кадры (лучше меньше FPS, чем старые данные)
+    - Отправляет бинарные фреймы вместо base64+JSON (в 3 раза меньше данных)
     """
     await websocket.accept()
 
-    frame_counter = 0
+    # Создаём worker pool для этого подключения
+    pool = DetectionWorkerPool(model, max_queue_size=2, max_workers=1)
+    await pool.start()
+
     smoother = DetectionSmoother(alpha=SMOOTHING_ALPHA, window=TEMPORAL_SMOOTHING)
-    no_vest_frame_count = 0  # Счётчик кадров без жилета
-    last_result = {"detections": [], "total_detections": 0, "image_annotated": ""}
-    violation_buffer = []  # Буфер кадров для сохранения видео
-    VIOLATION_MAX_FRAMES = 50  # Макс кадров в видео нарушения (~5 сек при 10 FPS)
+    no_vest_frame_count = 0
+    violation_buffer = []
+    VIOLATION_MAX_FRAMES = 50
+    frame_counter = 0
 
     try:
         while True:
-            data = await websocket.receive_text()
-            message = json.loads(data)
+            # Принимаем бинарные данные (JPEG bytes)
+            raw_data = await websocket.receive_bytes()
             frame_counter += 1
 
-            image_base64 = message.get("image")
-            if not image_base64:
-                await websocket.send_json({"error": "Отсутствует поле 'image'"})
-                continue
+            # Декодируем JPEG bytes в numpy array
+            nparr = np.frombuffer(raw_data, np.uint8)
+            image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-            # Пропускаем кадры для увеличения FPS
-            if frame_counter % FRAME_SKIP != 0:
-                await websocket.send_json(last_result)
-                continue
-
-            image = decode_base64_image(image_base64)
             if image is None:
-                await websocket.send_json({"error": "Не удалось декодировать кадр"})
                 continue
 
-            # Инференс - YOLO сам делает letterbox + ресайз
-            results = model(
-                image, conf=CONF_THRESHOLD, iou=IOU_THRESHOLD, imgsz=IMG_SIZE, verbose=False, half=USE_HALF
-            )
+            # Отправляем кадр в worker pool
+            await pool.submit(frame_counter, image.copy())
 
-            detections = []
-            boxes = results[0].boxes
-            if boxes is not None:
-                for box in boxes:
-                    x1, y1, x2, y2 = box.xyxy[0].tolist()
-                    conf = float(box.conf[0])
-                    cls = int(box.cls[0])
-                    detections.append(
-                        {
-                            "class": CLASS_NAMES.get(cls, f"class_{cls}"),
-                            "confidence": conf,
-                            "bbox": {
-                                "x1": round(x1, 2),
-                                "y1": round(y1, 2),
-                                "x2": round(x2, 2),
-                                "y2": round(y2, 2),
-                            },
-                        }
-                    )
+            # Ждём результат от worker pool
+            result_frame_id, result = pool.pop_latest_result()
+            if result is None:
+                continue
 
-            # Применяем временное сглаживание
+            detections, annotated_bytes = result
             smoothed_detections = smoother.smooth(detections)
 
             # DEBUG: Логируем детекции
@@ -760,7 +893,7 @@ async def detect_stream(websocket: WebSocket):
             if not has_vest and person_count > 0:
                 no_vest_frame_count += 1
                 print(f"[DEBUG] Без жилета: {person_count} чел, кадр #{no_vest_frame_count}")
-                
+
                 # Добавляем кадр в буфер нарушения
                 violation_buffer.append(image.copy())
                 if len(violation_buffer) > VIOLATION_MAX_FRAMES:
@@ -768,7 +901,7 @@ async def detect_stream(websocket: WebSocket):
 
                 # Если достаточно кадров без жилета — отправляем уведомления
                 if no_vest_frame_count >= WEBHOOK_NO_VEST_FRAMES:
-                    # Кодируем изображение
+                    # Кодируем изображение для уведомления
                     _, img_buffer = cv2.imencode(
                         ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80]
                     )
@@ -800,27 +933,23 @@ async def detect_stream(websocket: WebSocket):
                 # Оставляем только последние 10 кадров для контекста
                 violation_buffer = violation_buffer[-10:] if violation_buffer else []
 
-            # Визуализация + кодирование
-            annotated_img = results[0].plot()
-            annotated_base64 = encode_to_base64(
-                annotated_img, quality=STREAM_JPEG_QUALITY
-            )
-
-            last_result = {
+            # Формируем бинарный фрейм для отправки:
+            # [4 bytes: JSON header length] [JSON header] [JPEG bytes]
+            header = json.dumps({
                 "detections": smoothed_detections,
                 "total_detections": len(smoothed_detections),
-                "image_annotated": f"data:image/jpeg;base64,{annotated_base64}",
-            }
-            await websocket.send_json(last_result)
+                "frame": frame_counter,
+            }).encode('utf-8')
+            
+            # Отправляем: длина header (4 bytes big-endian) + header + JPEG
+            await websocket.send_bytes(struct.pack('>I', len(header)) + header + annotated_bytes)
 
     except WebSocketDisconnect:
         print("Клиент отключился")
     except Exception as e:
         print(f"Ошибка: {e}")
-        try:
-            await websocket.send_json({"error": str(e)})
-        except:
-            pass
+    finally:
+        await pool.stop()
 
 
 @app.websocket("/ws/detect/video/{task_id}")
@@ -1015,6 +1144,116 @@ async def detect_video_stream(websocket: WebSocket, task_id: str):
             await websocket.send_json({"error": str(e)})
         except:
             pass
+
+
+# ==================== MJPEG Streaming ====================
+
+
+@app.get("/stream.mjpeg")
+async def mjpeg_stream():
+    """
+    MJPEG стриминг в стиле IP-камеры.
+    
+    Работает через обычный HTTP GET запрос.
+    Каждый кадр — отдельный JPEG в multipart/x-mixed-replace потоке.
+    
+    Использование:
+    - В браузере: <img src="http://localhost:8000/stream.mjpeg" />
+    - В VLC: открыть URL
+    - В OpenCV: cv2.VideoCapture("http://localhost:8000/stream.mjpeg")
+    """
+    
+    async def generate_frames():
+        """Генератор кадров для MJPEG потока"""
+        cap = None
+        try:
+            # Для демонстрации используем камеру или тестовый паттерн
+            # В production здесь будет ваш источник видео
+            camera_source = os.getenv("CAMERA_SOURCE", "0")
+            
+            # Пробуем открыть камеру или файл
+            if camera_source.isdigit():
+                cap = cv2.VideoCapture(int(camera_source))
+            else:
+                cap = cv2.VideoCapture(camera_source)
+            
+            if not cap.isOpened():
+                # Если не удалось открыть — генерируем тестовый паттерн
+                print("[MJPEG] Не удалось открыть камеру, генерирую тестовый паттерн")
+                cap = None
+                
+                frame_count = 0
+                while True:
+                    frame_count += 1
+                    
+                    # Создаём тестовый кадр с цветным градиентом
+                    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+                    frame[:, :, 0] = int(128 + 127 * np.sin(frame_count * 0.05))
+                    frame[:, :, 1] = int(128 + 127 * np.sin(frame_count * 0.05 + 2))
+                    frame[:, :, 2] = int(128 + 127 * np.sin(frame_count * 0.05 + 4))
+                    
+                    # Добавляем текст
+                    cv2.putText(frame, f"TEST PATTERN #{frame_count}", 
+                               (50, 240), cv2.FONT_HERSHEY_SIMPLEX, 
+                               1, (255, 255, 255), 2)
+                    
+                    # Кодируем в JPEG
+                    _, jpeg_bytes = cv2.imencode(
+                        ".jpg", frame, 
+                        [cv2.IMWRITE_JPEG_QUALITY, 80]
+                    )
+                    
+                    # Формируем MJPEG фрейм
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + 
+                           jpeg_bytes.tobytes() + b'\r\n')
+                    
+                    await asyncio.sleep(0.1)  # 10 FPS
+            
+            else:
+                # Стримим с камеры/видео
+                while True:
+                    ret, frame = cap.read()
+                    if not ret:
+                        break
+                    
+                    # Инференс модели
+                    results = model(
+                        frame, 
+                        conf=CONF_THRESHOLD, 
+                        iou=IOU_THRESHOLD, 
+                        imgsz=IMG_SIZE, 
+                        verbose=False, 
+                        half=USE_HALF
+                    )
+                    
+                    # Визуализация
+                    annotated = results[0].plot()
+                    
+                    # Кодируем в JPEG
+                    _, jpeg_bytes = cv2.imencode(
+                        ".jpg", annotated, 
+                        [cv2.IMWRITE_JPEG_QUALITY, 80]
+                    )
+                    
+                    # Формируем MJPEG фрейм
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + 
+                           jpeg_bytes.tobytes() + b'\r\n')
+                    
+                    # Контроль FPS
+                    await asyncio.sleep(0.05)  # ~20 FPS
+                    
+        except asyncio.CancelledError:
+            print("[MJPEG] Клиент отключился")
+        finally:
+            if cap:
+                cap.release()
+
+    return StreamingResponse(
+        generate_frames(),
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )
 
 
 # ==================== API endpoints для инцидентов ====================

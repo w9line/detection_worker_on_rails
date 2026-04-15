@@ -130,6 +130,7 @@ const detections = ref([])
 let ws = null
 let canvas = null
 let videoElement = null
+let stream = null
 
 async function startStream() {
   isConnecting.value = true
@@ -141,28 +142,55 @@ async function startStream() {
     const wsUrl = `${protocol}//${window.location.host}/ws/detect/stream`
 
     ws = new WebSocket(wsUrl)
+    ws.binaryType = 'arraybuffer'  // Принимаем бинарные данные
 
     ws.onopen = () => {
       isConnecting.value = false
       isStreaming.value = true
 
-      // Захватываем камеру
+      // Захватываем камеру и начинаем стрим
       startCameraStream()
     }
 
-    ws.onmessage = async (event) => {
-      const data = JSON.parse(event.data)
-
-      if (data.error) {
-        alert('Ошибка: ' + data.error)
-        stopStream()
+    ws.onmessage = (event) => {
+      // Проверяем тип данных
+      if (typeof event.data === 'string') {
+        // Текстовые сообщения (ошибки)
+        try {
+          const data = JSON.parse(event.data)
+          if (data.error) {
+            alert('Ошибка: ' + data.error)
+            stopStream()
+          }
+        } catch (e) {
+          // Игнорируем не-JSON сообщения
+        }
         return
       }
 
-      if (data.image_annotated) {
-        currentFrame.value = data.image_annotated
-        detections.value = data.detections || []
+      // Бинарные данные: [4 bytes: header length] [JSON header] [JPEG bytes]
+      const buffer = event.data
+      const headerLength = new DataView(buffer).getUint32(0)
+      
+      // Парсим JSON header
+      const headerBytes = new Uint8Array(buffer, 4, headerLength)
+      const header = JSON.parse(new TextDecoder().decode(headerBytes))
+      
+      // Извлекаем JPEG bytes
+      const jpegBytes = new Uint8Array(buffer, 4 + headerLength)
+      
+      // Освобождаем предыдущий blob URL
+      if (currentFrame.value && currentFrame.value.startsWith('blob:')) {
+        URL.revokeObjectURL(currentFrame.value)
       }
+      
+      // Конвертируем JPEG в blob URL
+      const blob = new Blob([jpegBytes], { type: 'image/jpeg' })
+      const url = URL.createObjectURL(blob)
+      
+      // Обновляем кадр
+      currentFrame.value = url
+      detections.value = header.detections || []
     }
 
     ws.onerror = () => {
@@ -184,7 +212,7 @@ async function startStream() {
 
 async function startCameraStream() {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
+    stream = await navigator.mediaDevices.getUserMedia({
       video: {
         deviceId: videoSource.value !== '0' ? videoSource.value : undefined
       }
@@ -214,13 +242,16 @@ async function startCameraStream() {
       canvas.height = videoElement.videoHeight
       ctx.drawImage(videoElement, 0, 0)
 
-      const imageData = canvas.toDataURL('image/jpeg', 0.8)
+      // Отправляем как бинарные JPEG bytes (без base64!)
+      canvas.toBlob((blob) => {
+        if (!blob || !ws || ws.readyState !== WebSocket.OPEN) return
+        
+        blob.arrayBuffer().then((buffer) => {
+          ws.send(buffer)
+        })
+      }, 'image/jpeg', 0.8)
 
-      ws.send(JSON.stringify({
-        image: imageData,
-        confidence: confidenceThreshold.value
-      }))
-
+      // Планируем следующий кадр
       requestAnimationFrame(sendFrame)
     }
 
@@ -241,11 +272,19 @@ function stopStream() {
     ws = null
   }
 
-  if (videoElement && videoElement.srcObject) {
-    const tracks = videoElement.srcObject.getTracks()
-    tracks.forEach(track => track.stop())
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop())
+    stream = null
+  }
+
+  if (videoElement) {
     videoElement.srcObject = null
     videoElement = null
+  }
+
+  // Освобождаем URL для последнего кадра
+  if (currentFrame.value && currentFrame.value.startsWith('blob:')) {
+    URL.revokeObjectURL(currentFrame.value)
   }
 
   currentFrame.value = ''

@@ -7,16 +7,37 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      # Модель YOLO (подкладывается из хоста)
       - ./best.pt:/app/best.pt:ro
+      # Сохранение видео нарушений между перезапусками
+      - ./violations_videos:/app/violations_videos
+      # База данных инцидентов
+      - ./incidents.db:/app/incidents.db
+      # Статические файлы (Vue frontend после билда)
+      - ./static:/app/static
+    env_file:
+      - .env
     environment:
       - MODEL_PATH=best.pt
       - HOST=0.0.0.0
       - PORT=8000
+      # GPU раскомментируйте если есть NVIDIA GPU
+      # - USE_GPU=true
     restart: unless-stopped
-    # Ограничение ресурсов (опционально)
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # Ограничение ресурсов
     deploy:
       resources:
         limits:
           memory: 4G
         reservations:
           memory: 1G
+
+networks:
+  default:
+    name: vest-detection-network
