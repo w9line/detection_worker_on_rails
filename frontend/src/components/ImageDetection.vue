@@ -48,6 +48,11 @@
             </button>
           </div>
         </div>
+
+        <div v-if="errorMessage" class="error-message">
+          <Icon name="alert-circle" :size="16" />
+          <span>{{ errorMessage }}</span>
+        </div>
       </div>
 
       <!-- Results Section -->
@@ -104,6 +109,26 @@ const isDragOver = ref(false)
 const isProcessing = ref(false)
 const resultImage = ref(null)
 const detections = ref([])
+const errorMessage = ref('')
+
+const MAX_SIZE = 10 * 1024 * 1024 // 10MB
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/jpg']
+
+function validateFile(file) {
+  errorMessage.value = ''
+  
+  if (!ALLOWED_TYPES.includes(file.type)) {
+    errorMessage.value = 'Поддерживаются только изображения JPEG и PNG'
+    return false
+  }
+  
+  if (file.size > MAX_SIZE) {
+    errorMessage.value = `Размер файла превышает 10MB (текущий: ${(file.size / 1024 / 1024).toFixed(1)}MB)`
+    return false
+  }
+  
+  return true
+}
 
 function triggerFileInput() {
   fileInput.value?.click()
@@ -112,14 +137,25 @@ function triggerFileInput() {
 function handleDrop(e) {
   isDragOver.value = false
   const files = e.dataTransfer.files
-  if (files.length > 0 && files[0].type.startsWith('image/')) {
-    selectedFile.value = files[0]
+  if (files.length > 0) {
+    const file = files[0]
+    if (validateFile(file)) {
+      selectedFile.value = file
+    } else {
+      selectedFile.value = null
+    }
   }
 }
 
 function handleFileSelect(e) {
   if (e.target.files.length > 0) {
-    selectedFile.value = e.target.files[0]
+    const file = e.target.files[0]
+    if (validateFile(file)) {
+      selectedFile.value = file
+    } else {
+      selectedFile.value = null
+      e.target.value = ''
+    }
   }
 }
 
@@ -127,6 +163,7 @@ function clearSelection() {
   selectedFile.value = null
   resultImage.value = null
   detections.value = []
+  errorMessage.value = ''
   if (fileInput.value) {
     fileInput.value.value = ''
   }
@@ -281,6 +318,33 @@ async function detectImage() {
   justify-content: space-between;
   align-items: center;
   gap: 20px;
+  animation: slideDown 0.3s ease-out;
+}
+
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.error-message {
+  margin-top: 16px;
+  padding: 12px 16px;
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  animation: shake 0.4s cubic-bezier(.36,.07,.19,.97) both;
+}
+
+@keyframes shake {
+  10%, 90% { transform: translate3d(-1px, 0, 0); }
+  20%, 80% { transform: translate3d(2px, 0, 0); }
+  30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+  40%, 60% { transform: translate3d(4px, 0, 0); }
 }
 
 .file-meta {

@@ -69,6 +69,35 @@ WEBHOOK_TIMEOUT = 10  # Таймаут вебхука в секундах
 # Публичный URL для ссылок на инциденты
 PUBLIC_URL = os.getenv("PUBLIC_URL", "http://localhost:8000")
 
+# Ограничения на загрузку файлов
+MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10MB
+MAX_VIDEO_SIZE = 100 * 1024 * 1024  # 100MB
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov"}
+
+
+def validate_file(file: UploadFile, max_size: int, allowed_extensions: set):
+    """Валидация файла по размеру и расширению"""
+    # 1. Проверка расширения
+    filename = file.filename or ""
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in allowed_extensions:
+        raise ValueError(f"Неподдерживаемый формат файла: {ext}. Разрешены: {', '.join(allowed_extensions)}")
+
+    # 2. Проверка размера (через заголовки или поиск конца файла)
+    # Пытаемся получить размер из заголовка Content-Length
+    content_length = file.headers.get("content-length")
+    if content_length and int(content_length) > max_size:
+        raise ValueError(f"Файл слишком большой: {int(content_length) / 1024 / 1024:.1f}MB. Максимум: {max_size / 1024 / 1024:.1f}MB")
+    
+    # Если заголовка нет, проверяем физический размер (если файл в памяти или на диске)
+    file.file.seek(0, 2)  # Переходим в конец
+    size = file.file.tell()
+    file.file.seek(0)  # Возвращаемся в начало
+    
+    if size > max_size:
+        raise ValueError(f"Файл слишком большой: {size / 1024 / 1024:.1f}MB. Максимум: {max_size / 1024 / 1024:.1f}MB")
+
 
 
 
@@ -691,13 +720,19 @@ async def detect_video(file: UploadFile = File(...)):
     - Возвращает task_id для WebSocket стрима
     """
     try:
+        # Валидация
+        try:
+            validate_file(file, MAX_VIDEO_SIZE, ALLOWED_VIDEO_EXTENSIONS)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+
         # Создаём временный файл
         suffix = os.path.splitext(file.filename)[1] if file.filename else ".mp4"
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
 
-        # Читаем содержимое
-        contents = await file.read()
-        temp_file.write(contents)
+        # Читаем содержимое по частям (безопаснее для больших файлов)
+        while chunk := await file.read(1024 * 1024):  # 1MB chunks
+            temp_file.write(chunk)
         temp_file.close()
 
         # Генерируем task_id
@@ -732,6 +767,12 @@ async def detect_image(file: UploadFile = File(...)):
     - Возвращает обнаруженные объекты с координатами и уверенностью
     """
     try:
+        # Валидация
+        try:
+            validate_file(file, MAX_IMAGE_SIZE, ALLOWED_IMAGE_EXTENSIONS)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+
         contents = await file.read()
         nparr = np.frombuffer(contents, np.uint8)
         image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
@@ -790,6 +831,12 @@ async def detect_image_with_viz(file: UploadFile = File(...)):
     - Возвращает изображение с нарисованными bounding boxes
     """
     try:
+        # Валидация
+        try:
+            validate_file(file, MAX_IMAGE_SIZE, ALLOWED_IMAGE_EXTENSIONS)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+
         contents = await file.read()
         nparr = np.frombuffer(contents, np.uint8)
         image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
